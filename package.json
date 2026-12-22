@@ -1,0 +1,12 @@
+{
+  "name": "app-grabacion",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PWA para grabar en vivo la salida USB de una consola digital, con medidor real, ganancia digital y limitador techo.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "icons": "node scripts/make-icons.mjs",
+    "start": "node scripts/serve.mjs"
+  }
+}

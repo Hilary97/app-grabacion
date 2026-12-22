@@ -1,0 +1,6 @@
+.certs
+.atl
+.vercel
+tests
+node_modules
+*.log

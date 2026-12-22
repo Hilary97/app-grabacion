@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0f14" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Grabación" />
+    <title>Grabación USB — consola</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/icon-180.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-titles">
+        <h1>Grabación USB</h1>
+        <p class="subtitle">Consola digital → iPhone · WAV hasta 4:00</p>
+      </div>
+      <span id="status-pill" class="pill pill-idle">Sin entrada</span>
+    </header>
+
+    <main>
+      <section class="card" id="connect-card">
+        <h2>1 · Entrada</h2>
+        <div class="row">
+          <button id="btn-connect" class="btn btn-primary">Conectar entrada</button>
+          <button id="btn-disconnect" class="btn btn-ghost" hidden>Desconectar</button>
+        </div>
+        <label class="field">
+          <span>Dispositivo de entrada</span>
+          <select id="device-select" disabled>
+            <option value="">— conectá primero —</option>
+          </select>
+        </label>
+        <button id="btn-refresh-devices" class="btn btn-small">Actualizar dispositivos</button>
+        <p id="device-line" class="hint">Sin entrada activa.</p>
+        <p id="device-warning" class="warning" hidden></p>
+      </section>
+
+      <section class="card" id="meter-card">
+        <h2>2 · Nivel</h2>
+        <div class="meters">
+          <div class="meter-row">
+            <span class="meter-label">L</span>
+            <div class="meter-track">
+              <div class="meter-bar" id="meter-bar-l"></div>
+              <div class="meter-peak-marker" id="meter-peak-l"></div>
+            </div>
+            <span class="meter-value" id="meter-value-l">−∞</span>
+          </div>
+          <div class="meter-row">
+            <span class="meter-label">R</span>
+            <div class="meter-track">
+              <div class="meter-bar" id="meter-bar-r"></div>
+              <div class="meter-peak-marker" id="meter-peak-r"></div>
+            </div>
+            <span class="meter-value" id="meter-value-r">−∞</span>
+          </div>
+        </div>
+        <div class="readout-row">
+          <span>Pico: <strong id="peak-readout">−∞</strong> dBFS</span>
+          <span>RMS: <strong id="rms-readout">−∞</strong> dBFS</span>
+          <span id="led-clip" class="led led-clip" hidden>CLIP</span>
+          <span id="led-limit" class="led led-limit" hidden>LIMIT</span>
+        </div>
+        <p class="hint">
+          Objetivo: picos entre <strong>−12 y −6 dBFS</strong>. Si el LED CLIP aparece,
+          bajá el gain en la consola, no en la app.
+        </p>
+      </section>
+
+      <section class="card" id="gain-card">
+        <h2>3 · Ganancia y formato</h2>
+        <label class="field">
+          <span class="field-label-row">
+            <span>Ganancia digital</span>
+            <output id="gain-value">+0.0 dB</output>
+          </span>
+          <input type="range" id="gain-slider" min="-12" max="24" step="0.5" value="0" />
+        </label>
+        <div class="row row-wrap">
+          <label class="checkbox">
+            <input type="checkbox" id="limiter-toggle" checked />
+            <span>Limitador techo (−1 dBFS)</span>
+          </label>
+          <label class="field field-inline">
+            <span>Formato</span>
+            <select id="bit-depth-select">
+              <option value="16" selected>WAV 16-bit</option>
+              <option value="24">WAV 24-bit</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">
+          La ganancia digital no mejora la relación señal/ruido: solo normaliza. El
+          limitador protege el techo para que nada recorte.
+        </p>
+      </section>
+
+      <section class="card" id="record-card">
+        <h2>4 · Grabación</h2>
+        <div class="row">
+          <button id="btn-record" class="btn btn-record" disabled>● Grabar</button>
+          <button id="btn-stop" class="btn btn-stop" hidden>■ Detener</button>
+        </div>
+        <div class="rec-progress">
+          <div class="rec-track"><div class="rec-fill" id="rec-fill"></div></div>
+          <div class="rec-times">
+            <span id="rec-time">00:00</span>
+            <span class="rec-max">/ 04:00</span>
+          </div>
+        </div>
+        <p id="rec-status" class="hint">Conectá la entrada para habilitar la grabación.</p>
+      </section>
+
+      <section class="card" id="result-card" hidden>
+        <h2>5 · Resultado</h2>
+        <audio id="preview" controls preload="metadata"></audio>
+        <p id="result-info" class="hint"></p>
+        <div class="row">
+          <button id="btn-share" class="btn btn-primary">Compartir / Guardar</button>
+          <a id="link-download" class="btn btn-ghost" download>Descargar WAV</a>
+        </div>
+      </section>
+
+      <section class="card card-help">
+        <h2>Cómo usarlo</h2>
+        <ol class="steps">
+          <li>Conectá el cable USB-B de la consola al iPhone (USB-C).</li>
+          <li>Tocá <strong>Conectar entrada</strong> y aceptá el permiso.</li>
+          <li>
+            Ajustá el <strong>gain del canal en la consola</strong> hasta que los picos
+            queden entre −12 y −6 dBFS, sin que aparezca CLIP.
+          </li>
+          <li>Grabá. Máximo 4 minutos por toma; el límite se corta solo.</li>
+        </ol>
+        <p class="hint">
+          Mantené esta pantalla encendida y en primer plano durante la grabación: iOS
+          suspende el audio de fondo. La pantalla se mantiene despierta sola mientras
+          grabás.
+        </p>
+      </section>
+    </main>
+
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
