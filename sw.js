@@ -1,4 +1,4 @@
-const CACHE = 'app-grabacion-v1';
+const CACHE = 'app-grabacion-v2';
 const ASSETS = [
   './',
   './index.html',

@@ -58,10 +58,10 @@ const state = {
   writer: null,
   maxFrames: 0,
   framesRecorded: 0,
-  // meter state
-  blockPeak: 0,
+  // meter state (peaks are per channel: [L, R])
+  blockPeaks: [0, 0],
   blockRms: 0,
-  meterPeak: 0,
+  meterPeaks: [0, 0],
   meterRms: 0,
   lastFrame: 0,
   clipUntil: 0,
@@ -293,9 +293,9 @@ async function disconnect() {
   ui.deviceWarning.hidden = true;
   ui.recStatus.textContent = 'Conectá la entrada para habilitar la grabación.';
   setStatusPill('Sin entrada', 'idle');
-  state.meterPeak = 0;
+  state.meterPeaks = [0, 0];
   state.meterRms = 0;
-  state.blockPeak = 0;
+  state.blockPeaks = [0, 0];
   state.blockRms = 0;
 }
 
@@ -324,9 +324,11 @@ function processBlock(msg) {
   }
 
   // 4. meter on what actually gets recorded (post-limiter)
-  const peak = blockPeak(channels);
   const rms = blockRms(channels);
-  state.blockPeak = Math.max(state.blockPeak, peak);
+  // a mono input drives both bars
+  const [left, right = left] = channels;
+  state.blockPeaks[0] = Math.max(state.blockPeaks[0], blockPeak([left]));
+  state.blockPeaks[1] = Math.max(state.blockPeaks[1], blockPeak([right]));
   state.blockRms = rms;
 
   const now = performance.now();
@@ -354,12 +356,11 @@ function meterLoop(ts) {
 
   // decay ballistics
   const decay = Math.pow(10, (-24 * dt) / 20);
-  state.meterPeak = Math.max(state.blockPeak, state.meterPeak * decay);
+  state.meterPeaks = state.meterPeaks.map((peak, i) => Math.max(state.blockPeaks[i], peak * decay));
   state.meterRms = Math.max(state.blockRms, state.meterRms * decay);
-  state.blockPeak = 0;
+  state.blockPeaks = [0, 0];
 
-  const peakDb = linearToDb(state.meterPeak);
-  const rmsDb = linearToDb(state.meterRms);
+  const [peakL, peakR] = state.meterPeaks;
 
   const pos = (db) => {
     if (!Number.isFinite(db)) return 0;
@@ -368,13 +369,13 @@ function meterLoop(ts) {
   };
 
   if (state.connected) {
-    ui.meterBarL.style.width = `${pos(peakDb)}%`;
-    ui.meterBarR.style.width = `${pos(peakDb)}%`;
-    ui.meterPeakL.style.left = `${pos(peakDb)}%`;
-    ui.meterPeakR.style.left = `${pos(peakDb)}%`;
-    ui.meterValueL.textContent = fmtDb(state.meterPeak);
-    ui.meterValueR.textContent = fmtDb(state.meterPeak);
-    ui.peakReadout.textContent = fmtDb(state.meterPeak);
+    ui.meterBarL.style.width = `${pos(linearToDb(peakL))}%`;
+    ui.meterBarR.style.width = `${pos(linearToDb(peakR))}%`;
+    ui.meterPeakL.style.left = `${pos(linearToDb(peakL))}%`;
+    ui.meterPeakR.style.left = `${pos(linearToDb(peakR))}%`;
+    ui.meterValueL.textContent = fmtDb(peakL);
+    ui.meterValueR.textContent = fmtDb(peakR);
+    ui.peakReadout.textContent = fmtDb(Math.max(peakL, peakR));
     ui.rmsReadout.textContent = fmtDb(state.meterRms);
     const now = performance.now();
     ui.ledClip.hidden = now > state.clipUntil;

@@ -39,11 +39,18 @@ Módulos puros (sin DOM, testeados en Node):
 | `src/pcm-worklet.js` | AudioWorkletProcessor que junta frames y los envía al hilo principal |
 | `src/app.js` | Cableado de UI, grafo de audio, grabación y exportación |
 
+El cableado de `src/app.js` también está cubierto: `tests/app-graph.test.mjs`
+importa la app real en Node con un DOM y un Web Audio falsos
+(`tests/helpers/app-harness.mjs`) y fija los constraints de `getUserMedia`, el
+grafo `source → worklet → gain (0) → destination`, la adaptación de canales y
+frecuencia, y los fallbacks de error y de micrófono interno. Lo que sigue
+requiriendo verificación manual en el iPhone es el ruteo real de iOS.
+
 ## Uso
 
 ```bash
 npm run icons   # genera icons/icon-*.png (una vez)
-npm test        # 13 tests de los módulos puros
+npm test        # 30 tests: módulos puros + cableado de app.js
 npm start       # servidor HTTPS local en :8443
 ```
 
