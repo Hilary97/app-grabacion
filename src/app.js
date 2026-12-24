@@ -1,10 +1,22 @@
 import { dbToLinear, linearToDb, blockPeak, blockRms } from './meter.js';
+import {
+  HIGH_GAIN_DB,
+  autoGain,
+  clampGain,
+  levelStatus,
+  meterPosition,
+} from './level.js';
 import { Limiter } from './limiter.js';
 import { WavWriter } from './wav.js';
 
 const MAX_SECONDS = 240;
 const CHUNK_FRAMES = 4096;
-const METER_FLOOR_DB = -60;
+const MEASURE_SECONDS = 10;
+const GAIN_RAMP_FRAMES = 1024;
+const LEVEL_DECAY_DB = 24; // per second, meter bars
+const HOLD_DECAY_DB = 4; // per second, peak markers and advice
+const CLIP_HOLD_MS = 2000;
+const CLIP_LEVEL = 0.999;
 
 const el = (id) => document.getElementById(id);
 
@@ -16,6 +28,12 @@ const ui = {
   btnRefresh: el('btn-refresh-devices'),
   deviceLine: el('device-line'),
   deviceWarning: el('device-warning'),
+  inputBarL: el('input-bar-l'),
+  inputBarR: el('input-bar-r'),
+  inputPeakL: el('input-peak-l'),
+  inputPeakR: el('input-peak-r'),
+  inputValueL: el('input-value-l'),
+  inputValueR: el('input-value-r'),
   meterBarL: el('meter-bar-l'),
   meterBarR: el('meter-bar-r'),
   meterPeakL: el('meter-peak-l'),
@@ -25,7 +43,19 @@ const ui = {
   peakReadout: el('peak-readout'),
   rmsReadout: el('rms-readout'),
   ledClip: el('led-clip'),
-  ledLimit: el('led-limit'),
+  ledClipOut: el('led-clip-out'),
+  limitValue: el('limit-value'),
+  levelStatus: el('level-status'),
+  levelAdvice: el('level-advice'),
+  btnGainDown: el('btn-gain-down'),
+  btnGainUp: el('btn-gain-up'),
+  btnGainReset: el('btn-gain-reset'),
+  gainWarning: el('gain-warning'),
+  btnAuto: el('btn-auto'),
+  autoStatus: el('auto-status'),
+  settings: el('settings'),
+  btnSettings: el('btn-settings'),
+  btnSettingsClose: el('btn-settings-close'),
   gainSlider: el('gain-slider'),
   gainValue: el('gain-value'),
   limiterToggle: el('limiter-toggle'),
@@ -42,6 +72,9 @@ const ui = {
   linkDownload: el('link-download'),
 };
 
+// Peaks per channel [L, R]: since the last frame, on the bar, and held.
+const newMeter = () => ({ blocks: [0, 0], levels: [0, 0], holds: [0, 0] });
+
 const state = {
   ctx: null,
   stream: null,
@@ -52,20 +85,22 @@ const state = {
   channels: 2,
   limiter: new Limiter({ sampleRate: 48000, thresholdDb: -1 }),
   gainDb: 0,
+  appliedGain: 1, // linear gain at the end of the last block
+  measuring: null, // { frames, peak } while Ajustar nivel listens
   limiterEnabled: true,
   connected: false,
   recording: false,
   writer: null,
   maxFrames: 0,
   framesRecorded: 0,
-  // meter state (peaks are per channel: [L, R])
-  blockPeaks: [0, 0],
+  input: newMeter(),
+  output: newMeter(),
   blockRms: 0,
-  meterPeaks: [0, 0],
   meterRms: 0,
+  reductionDb: 0,
   lastFrame: 0,
   clipUntil: 0,
-  limitUntil: 0,
+  clipOutUntil: 0,
   wakeLock: null,
   resultUrl: null,
   resultBlob: null,
@@ -135,9 +170,8 @@ function looksBuiltIn(label) {
 }
 
 function renderDeviceInfo(label) {
-  ui.deviceLine.textContent = label
-    ? `Entrada activa: ${label}`
-    : 'Entrada activa: (sin etiqueta, el navegador no la expone)';
+  const format = `${state.channels === 2 ? 'estéreo' : 'mono'}, ${state.sampleRate / 1000} kHz`;
+  ui.deviceLine.textContent = `${label || 'Entrada sin nombre'}, ${format}`;
   if (looksBuiltIn(label)) {
     ui.deviceWarning.hidden = false;
     ui.deviceWarning.textContent =
@@ -222,6 +256,7 @@ async function connect() {
     state.workletNode = workletNode;
     state.silentGain = silentGain;
     state.connected = true;
+    state.appliedGain = dbToLinear(state.gainDb);
 
     workletNode.port.postMessage({
       type: 'start',
@@ -240,6 +275,7 @@ async function connect() {
     ui.btnConnect.hidden = true;
     ui.btnDisconnect.hidden = false;
     ui.btnRecord.disabled = false;
+    ui.btnAuto.disabled = false;
     ui.recStatus.textContent = 'Listo. Ajustá el nivel y grabá.';
     setStatusPill('Listo', 'ready');
     ui.gainSlider.disabled = false;
@@ -263,6 +299,7 @@ async function connect() {
 
 async function disconnect() {
   if (state.recording) stopRecording(false);
+  cancelMeasure();
   state.connected = false;
   try {
     state.workletNode?.port.postMessage({ type: 'stop' });
@@ -288,54 +325,122 @@ async function disconnect() {
   ui.btnConnect.disabled = false;
   ui.btnDisconnect.hidden = true;
   ui.btnRecord.disabled = true;
+  ui.btnAuto.disabled = true;
   ui.deviceSelect.disabled = true;
-  ui.deviceLine.textContent = 'Sin entrada activa.';
+  ui.deviceLine.textContent = 'Conectá la consola al iPhone con el cable USB.';
   ui.deviceWarning.hidden = true;
   ui.recStatus.textContent = 'Conectá la entrada para habilitar la grabación.';
   setStatusPill('Sin entrada', 'idle');
-  state.meterPeaks = [0, 0];
+  state.input = newMeter();
+  state.output = newMeter();
   state.meterRms = 0;
-  state.blockPeaks = [0, 0];
   state.blockRms = 0;
+  state.reductionDb = 0;
+  state.clipUntil = 0;
+  state.clipOutUntil = 0;
+}
+
+// ---------- gain ----------
+
+function setGain(db) {
+  cancelMeasure();
+  state.gainDb = clampGain(db);
+  // the held output peak belongs to the previous gain
+  state.output.holds = [0, 0];
+  const v = state.gainDb;
+  ui.gainSlider.value = String(v);
+  ui.gainValue.textContent = `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} dB`;
+  ui.gainWarning.hidden = v <= HIGH_GAIN_DB;
+}
+
+function cancelMeasure() {
+  if (!state.measuring) return;
+  state.measuring = null;
+  ui.btnAuto.textContent = 'Ajustar nivel';
+  ui.autoStatus.textContent = 'Medición cancelada.';
+}
+
+function toggleMeasure() {
+  if (state.measuring) {
+    cancelMeasure();
+    return;
+  }
+  if (!state.connected || state.recording) return;
+  state.measuring = { frames: 0, peak: 0 };
+  ui.btnAuto.textContent = `Cancelar (${MEASURE_SECONDS} s)`;
+  ui.autoStatus.textContent = 'Escuchando. Tocá la parte más fuerte.';
+}
+
+function measureBlock(peak, frames) {
+  const m = state.measuring;
+  m.peak = Math.max(m.peak, peak);
+  m.frames += frames;
+  const left = MEASURE_SECONDS - m.frames / state.sampleRate;
+  if (left > 0) {
+    ui.btnAuto.textContent = `Cancelar (${Math.ceil(left)} s)`;
+    return;
+  }
+  const gainDb = autoGain(m.peak);
+  if (gainDb !== null) setGain(gainDb);
+  state.measuring = null;
+  ui.btnAuto.textContent = 'Ajustar nivel';
+  if (gainDb === null) {
+    ui.autoStatus.textContent = 'No llegó señal. Revisá la salida USB de la consola y probá de nuevo.';
+  } else if (m.peak >= CLIP_LEVEL) {
+    ui.autoStatus.textContent = 'La consola saturó durante la medición. Bajala ahí y medí de nuevo.';
+  } else {
+    ui.autoStatus.textContent = `Ganancia ajustada a ${ui.gainValue.textContent}.`;
+  }
 }
 
 // ---------- per-block DSP ----------
+
+function trackPeaks(meter, channels) {
+  // a mono input drives both bars
+  const [left, right = left] = channels;
+  const peaks = [blockPeak([left]), blockPeak([right])];
+  meter.blocks = meter.blocks.map((peak, i) => Math.max(peak, peaks[i]));
+  return Math.max(...peaks);
+}
+
+// Ramps from the previous gain so a change never clicks in the recording.
+function applyGain(channels, frames) {
+  const from = state.appliedGain;
+  const to = dbToLinear(state.gainDb);
+  state.appliedGain = to;
+  if (from === 1 && to === 1) return;
+  const ramp = Math.min(GAIN_RAMP_FRAMES, frames);
+  for (const ch of channels) {
+    for (let i = 0; i < ramp; i++) ch[i] *= from + ((to - from) * (i + 1)) / ramp;
+    for (let i = ramp; i < frames; i++) ch[i] *= to;
+  }
+}
 
 function processBlock(msg) {
   const channels = msg.channels || [];
   const frames = msg.frames | 0;
   if (frames <= 0 || channels.length === 0) return;
 
-  // 1. digital gain (safe: in place on the transferred block)
-  const gain = dbToLinear(state.gainDb);
-  if (gain !== 1) {
-    for (const ch of channels) {
-      for (let i = 0; i < frames; i++) ch[i] *= gain;
-    }
-  }
+  const now = performance.now();
 
-  // 2. pre-limiter peak (to know if the console/USB input is over)
-  const preLimitPeak = blockPeak(channels);
+  // 1. what the console sends, before touching it
+  const inputPeak = trackPeaks(state.input, channels);
+  if (inputPeak >= CLIP_LEVEL) state.clipUntil = now + CLIP_HOLD_MS;
+  if (state.measuring) measureBlock(inputPeak, frames);
+
+  // 2. digital gain (in place on the transferred block)
+  applyGain(channels, frames);
 
   // 3. limiter
-  let reduction = 0;
   if (state.limiterEnabled) {
-    reduction = state.limiter.process(channels, frames);
+    const reduction = state.limiter.process(channels, frames);
+    state.reductionDb = Math.max(state.reductionDb, reduction);
   }
 
-  // 4. meter on what actually gets recorded (post-limiter)
-  const rms = blockRms(channels);
-  // a mono input drives both bars
-  const [left, right = left] = channels;
-  state.blockPeaks[0] = Math.max(state.blockPeaks[0], blockPeak([left]));
-  state.blockPeaks[1] = Math.max(state.blockPeaks[1], blockPeak([right]));
-  state.blockRms = rms;
-
-  const now = performance.now();
-  if (preLimitPeak >= 0.999) state.clipUntil = now + 400;
-  if (reduction > 0.02 || preLimitPeak > state.limiter.threshold * 1.02) {
-    state.limitUntil = now + 400;
-  }
+  // 4. what actually gets recorded
+  const outputPeak = trackPeaks(state.output, channels);
+  if (outputPeak >= CLIP_LEVEL) state.clipOutUntil = now + CLIP_HOLD_MS;
+  state.blockRms = blockRms(channels);
 
   // 5. record
   if (state.recording && state.writer) {
@@ -349,49 +454,70 @@ function processBlock(msg) {
 
 // ---------- meter render loop ----------
 
+function decayMeter(meter, dt) {
+  const level = dbToLinear(-LEVEL_DECAY_DB * dt);
+  const hold = dbToLinear(-HOLD_DECAY_DB * dt);
+  meter.levels = meter.levels.map((peak, i) => Math.max(meter.blocks[i], peak * level));
+  meter.holds = meter.holds.map((peak, i) => Math.max(meter.blocks[i], peak * hold));
+  meter.blocks = [0, 0];
+}
+
+function renderChannel(level, hold, bar, marker, value) {
+  bar.style.height = `${meterPosition(linearToDb(level))}%`;
+  marker.style.bottom = `${meterPosition(linearToDb(hold))}%`;
+  value.textContent = fmtDb(level);
+}
+
+// Live regions announce every write, so only write on change.
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function renderLevelStatus(inputClip, outputClip) {
+  const status = state.connected
+    ? levelStatus({
+        inputDb: linearToDb(Math.max(...state.input.holds)),
+        outputDb: linearToDb(Math.max(...state.output.holds)),
+        inputClip,
+        outputClip,
+      })
+    : { kind: 'silent', label: 'Sin entrada', advice: 'Conectá la consola para ver el nivel.' };
+  setText(ui.levelStatus, status.label);
+  setText(ui.levelAdvice, status.advice);
+  ui.levelStatus.className = `level-status is-${status.kind}`;
+}
+
 function meterLoop(ts) {
   if (!state.lastFrame) state.lastFrame = ts;
   const dt = Math.min(0.1, (ts - state.lastFrame) / 1000);
   state.lastFrame = ts;
 
-  // decay ballistics
-  const decay = Math.pow(10, (-24 * dt) / 20);
-  state.meterPeaks = state.meterPeaks.map((peak, i) => Math.max(state.blockPeaks[i], peak * decay));
-  state.meterRms = Math.max(state.blockRms, state.meterRms * decay);
-  state.blockPeaks = [0, 0];
+  const { input, output } = state;
+  decayMeter(input, dt);
+  decayMeter(output, dt);
+  state.meterRms = Math.max(state.blockRms, state.meterRms * dbToLinear(-LEVEL_DECAY_DB * dt));
 
-  const [peakL, peakR] = state.meterPeaks;
+  renderChannel(input.levels[0], input.holds[0], ui.inputBarL, ui.inputPeakL, ui.inputValueL);
+  renderChannel(input.levels[1], input.holds[1], ui.inputBarR, ui.inputPeakR, ui.inputValueR);
+  renderChannel(output.levels[0], output.holds[0], ui.meterBarL, ui.meterPeakL, ui.meterValueL);
+  renderChannel(output.levels[1], output.holds[1], ui.meterBarR, ui.meterPeakR, ui.meterValueR);
+  ui.peakReadout.textContent = fmtDb(Math.max(...output.levels));
+  ui.rmsReadout.textContent = fmtDb(state.meterRms);
 
-  const pos = (db) => {
-    if (!Number.isFinite(db)) return 0;
-    const pct = ((db - METER_FLOOR_DB) / (0 - METER_FLOOR_DB)) * 100;
-    return Math.max(0, Math.min(100, pct));
-  };
+  const now = performance.now();
+  const inputClip = now < state.clipUntil;
+  const outputClip = now < state.clipOutUntil;
+  ui.ledClip.hidden = !inputClip;
+  ui.ledClipOut.hidden = !outputClip;
+  renderLevelStatus(inputClip, outputClip);
 
-  if (state.connected) {
-    ui.meterBarL.style.width = `${pos(linearToDb(peakL))}%`;
-    ui.meterBarR.style.width = `${pos(linearToDb(peakR))}%`;
-    ui.meterPeakL.style.left = `${pos(linearToDb(peakL))}%`;
-    ui.meterPeakR.style.left = `${pos(linearToDb(peakR))}%`;
-    ui.meterValueL.textContent = fmtDb(peakL);
-    ui.meterValueR.textContent = fmtDb(peakR);
-    ui.peakReadout.textContent = fmtDb(Math.max(peakL, peakR));
-    ui.rmsReadout.textContent = fmtDb(state.meterRms);
-    const now = performance.now();
-    ui.ledClip.hidden = now > state.clipUntil;
-    ui.ledLimit.hidden = now > state.limitUntil || !state.limiterEnabled;
+  if (state.limiterEnabled) {
+    const shown = state.reductionDb >= 0.05 ? state.reductionDb : 0;
+    ui.limitValue.textContent = `${shown ? '−' : ''}${shown.toFixed(1)} dB`;
   } else {
-    ui.meterBarL.style.width = '0%';
-    ui.meterBarR.style.width = '0%';
-    ui.meterPeakL.style.left = '0%';
-    ui.meterPeakR.style.left = '0%';
-    ui.meterValueL.textContent = '−∞';
-    ui.meterValueR.textContent = '−∞';
-    ui.peakReadout.textContent = '−∞';
-    ui.rmsReadout.textContent = '−∞';
-    ui.ledClip.hidden = true;
-    ui.ledLimit.hidden = true;
+    ui.limitValue.textContent = 'apagado';
   }
+  state.reductionDb = Math.max(0, state.reductionDb - LEVEL_DECAY_DB * dt);
 
   // recording timer
   if (state.recording) {
@@ -424,6 +550,7 @@ function releaseWakeLock() {
 
 function startRecording() {
   if (!state.connected || state.recording) return;
+  cancelMeasure();
   const bitDepth = Number(ui.bitDepthSelect.value) || 16;
   const sampleRate = state.sampleRate;
   const maxFrames = MAX_SECONDS * sampleRate;
@@ -439,6 +566,7 @@ function startRecording() {
   state.recording = true;
 
   ui.btnRecord.hidden = true;
+  ui.btnAuto.disabled = true;
   ui.btnStop.hidden = false;
   ui.recStatus.textContent = `Grabando ${bitDepth}-bit · ${(sampleRate / 1000).toFixed(1)} kHz · ${
     state.channels === 2 ? 'estéreo' : 'mono'
@@ -455,6 +583,7 @@ function stopRecording(hitLimit) {
   releaseWakeLock();
   ui.btnStop.hidden = true;
   ui.btnRecord.hidden = false;
+  ui.btnAuto.disabled = !state.connected;
   setStatusPill('Listo', 'ready');
 
   const writer = state.writer;
@@ -485,6 +614,7 @@ function stopRecording(hitLimit) {
   ui.linkDownload.href = state.resultUrl;
   ui.linkDownload.setAttribute('download', state.resultName);
   ui.resultCard.hidden = false;
+  ui.resultCard.scrollIntoView?.({ block: 'nearest' });
 
   ui.recFill.style.width = `${Math.min(100, (duration / MAX_SECONDS) * 100)}%`;
   ui.recTime.textContent = fmtTime(duration);
@@ -522,10 +652,17 @@ ui.deviceSelect.addEventListener('change', async () => {
   await connect();
 });
 
-ui.gainSlider.addEventListener('input', () => {
-  state.gainDb = Number(ui.gainSlider.value) || 0;
-  const v = state.gainDb;
-  ui.gainValue.textContent = `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} dB`;
+ui.gainSlider.addEventListener('input', () => setGain(ui.gainSlider.value));
+ui.btnGainDown.addEventListener('click', () => setGain(state.gainDb - 1));
+ui.btnGainUp.addEventListener('click', () => setGain(state.gainDb + 1));
+ui.btnGainReset.addEventListener('click', () => setGain(0));
+ui.btnAuto.addEventListener('click', toggleMeasure);
+
+ui.btnSettings.addEventListener('click', () => ui.settings.showModal());
+ui.btnSettingsClose.addEventListener('click', () => ui.settings.close());
+ui.settings.addEventListener('click', (event) => {
+  // the dialog itself is only hit on its backdrop
+  if (event.target === ui.settings) ui.settings.close();
 });
 
 ui.limiterToggle.addEventListener('change', () => {
@@ -551,7 +688,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // init
-ui.gainValue.textContent = '+0.0 dB';
+setGain(0);
 requestAnimationFrame(meterLoop);
 refreshDevices();
 

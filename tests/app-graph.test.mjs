@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { meterPosition } from '../src/level.js';
 import { loadApp, makeStream, makeDevices } from './helpers/app-harness.mjs';
 
 const dev = makeDevices();
@@ -200,7 +201,7 @@ test('una entrada con etiqueta de micrófono interno dispara el aviso de USB', a
   assert.equal(h.ui('device-warning').hidden, false);
   assert.match(h.ui('device-warning').textContent, /micrófono interno del iPhone/);
   assert.match(h.ui('device-warning').textContent, /cable USB-B/);
-  assert.equal(h.ui('device-line').textContent, 'Entrada activa: iPhone Microphone');
+  assert.equal(h.ui('device-line').textContent, 'iPhone Microphone, estéreo, 48 kHz');
 });
 
 test('una entrada USB se muestra sin aviso', async (t) => {
@@ -213,7 +214,7 @@ test('una entrada USB se muestra sin aviso', async (t) => {
   await h.click('btn-connect');
 
   assert.equal(h.ui('device-warning').hidden, true);
-  assert.equal(h.ui('device-line').textContent, 'Entrada activa: USB Audio CODEC');
+  assert.equal(h.ui('device-line').textContent, 'USB Audio CODEC, estéreo, 48 kHz');
 });
 
 test('refreshDevices lista solo audioinput y conserva la selección actual', async (t) => {
@@ -274,6 +275,7 @@ test('sin getUserMedia avisa que el navegador no soporta captura', async (t) => 
 function sendBlock(h, ...levels) {
   const channels = levels.map((level) => new Float32Array(4096).fill(level));
   h.workletNodes[0].port.onmessage({ data: { type: 'pcm', channels, frames: 4096 } });
+  return channels;
 }
 
 const renderMeter = (h, ts) => h.rafCallbacks.at(-1)(ts);
@@ -294,9 +296,9 @@ test('el medidor muestra L y R por separado y el pico general es el mayor', asyn
     assert.equal(h.ui('meter-value-r').textContent, right);
     assert.equal(h.ui('peak-readout').textContent, '−6.0');
     for (const [side, level] of [['l', levels[0]], ['r', levels[1]]]) {
-      const expected = level > 0 ? ((20 * Math.log10(level) + 60) / 60) * 100 : 0;
-      assert.ok(Math.abs(parseFloat(h.ui(`meter-bar-${side}`).style.width) - expected) < 0.01);
-      assert.ok(Math.abs(parseFloat(h.ui(`meter-peak-${side}`).style.left) - expected) < 0.01);
+      const expected = meterPosition(20 * Math.log10(level));
+      assert.ok(Math.abs(parseFloat(h.ui(`meter-bar-${side}`).style.height) - expected) < 0.01);
+      assert.ok(Math.abs(parseFloat(h.ui(`meter-peak-${side}`).style.bottom) - expected) < 0.01);
     }
   }
 });
@@ -326,4 +328,145 @@ test('una entrada mono muestra el mismo nivel en L y R', async (t) => {
 
   assert.equal(h.ui('meter-value-l').textContent, '−6.0');
   assert.equal(h.ui('meter-value-r').textContent, '−6.0');
+});
+
+async function connectedApp(t, options = {}) {
+  const h = await loadApp({ devices: [dev.audioinput('usb-1', 'USB Audio CODEC')], ...options });
+  t.after(() => h.restore());
+  await h.click('btn-connect');
+  return h;
+}
+
+async function setGain(h, db) {
+  h.ui('gain-slider').value = String(db);
+  await h.ui('gain-slider').dispatch('input');
+}
+
+// 10 s at 48 kHz in 4096-frame blocks
+const MEASURE_BLOCKS = Math.ceil((10 * 48000) / 4096);
+
+test('la entrada se mide antes de la ganancia y la salida después', async (t) => {
+  const h = await connectedApp(t);
+  await setGain(h, 6);
+  sendBlock(h, 0.1, 0.05);
+  renderMeter(h, 1000);
+
+  assert.equal(h.ui('input-value-l').textContent, '−20.0');
+  assert.equal(h.ui('input-value-r').textContent, '−26.0');
+  assert.equal(h.ui('meter-value-l').textContent, '−14.0');
+  assert.equal(h.ui('meter-value-r').textContent, '−20.0');
+});
+
+test('la ganancia de la app no prende CLIP; muestra cuánto baja el limitador', async (t) => {
+  const h = await connectedApp(t);
+  await setGain(h, 12);
+  sendBlock(h, 0.5, 0.5);
+  renderMeter(h, 1000);
+
+  assert.equal(h.ui('led-clip').hidden, true);
+  assert.equal(h.ui('limit-value').textContent, '−7.0 dB');
+  assert.match(h.ui('level-advice').textContent, /ganancia en la app/);
+});
+
+test('una consola saturada prende CLIP aunque la ganancia de la app la baje', async (t) => {
+  const h = await connectedApp(t);
+  await setGain(h, -12);
+  sendBlock(h, 1, 0.1);
+  renderMeter(h, 1000);
+
+  assert.equal(h.ui('led-clip').hidden, false);
+  assert.match(h.ui('level-advice').textContent, /consola está saturando/);
+});
+
+test('sin limitador avisa que satura la grabación, no la consola', async (t) => {
+  const h = await connectedApp(t);
+  h.ui('limiter-toggle').checked = false;
+  await h.change('limiter-toggle');
+  await setGain(h, 12);
+  sendBlock(h, 0.5, 0.5);
+  renderMeter(h, 1000);
+
+  assert.equal(h.ui('led-clip').hidden, true);
+  assert.equal(h.ui('led-clip-out').hidden, false);
+  assert.equal(h.ui('limit-value').textContent, 'apagado');
+  assert.match(h.ui('level-advice').textContent, /grabación está saturando/);
+});
+
+test('los botones de ganancia mueven 1 dB, respetan el tope y vuelven a 0', async (t) => {
+  const h = await connectedApp(t);
+  await h.click('btn-gain-up');
+  await h.click('btn-gain-up');
+  await h.click('btn-gain-down');
+  assert.equal(h.ui('gain-value').textContent, '+1.0 dB');
+  assert.equal(Number(h.ui('gain-slider').value), 1);
+
+  await setGain(h, 36);
+  await h.click('btn-gain-up');
+  assert.equal(h.ui('gain-value').textContent, '+36.0 dB');
+  assert.equal(h.ui('gain-warning').hidden, false);
+
+  await h.click('btn-gain-reset');
+  assert.equal(h.ui('gain-value').textContent, '+0.0 dB');
+  assert.equal(h.ui('gain-warning').hidden, true);
+});
+
+test('un cambio de ganancia entra en rampa, sin salto', async (t) => {
+  const h = await connectedApp(t);
+  sendBlock(h, 0.1, 0.1);
+  await setGain(h, 12);
+  const [left] = sendBlock(h, 0.1, 0.1);
+
+  assert.ok(Math.abs(left[0] - 0.1) < 0.001);
+  assert.ok(Math.abs(left.at(-1) - 0.1 * 10 ** (12 / 20)) < 1e-6);
+  for (let i = 1; i < left.length; i++) assert.ok(Math.abs(left[i] - left[i - 1]) < 0.001);
+});
+
+test('Ajustar nivel mide 10 segundos y lleva el pico a −9 dBFS', async (t) => {
+  const h = await connectedApp(t);
+  await setGain(h, 3);
+  await h.click('btn-auto');
+  for (let i = 0; i < MEASURE_BLOCKS - 1; i++) sendBlock(h, i === 5 ? 0.1 : 0.02, 0.01);
+  assert.equal(h.ui('gain-value').textContent, '+3.0 dB');
+  sendBlock(h, 0.02, 0.01);
+
+  assert.equal(h.ui('gain-value').textContent, '+11.0 dB');
+  assert.equal(h.ui('btn-auto').textContent, 'Ajustar nivel');
+});
+
+test('Ajustar nivel no toca la ganancia si no hay señal', async (t) => {
+  const h = await connectedApp(t);
+  await setGain(h, 3);
+  await h.click('btn-auto');
+  for (let i = 0; i < MEASURE_BLOCKS; i++) sendBlock(h, 0, 0);
+
+  assert.equal(h.ui('gain-value').textContent, '+3.0 dB');
+  assert.match(h.ui('auto-status').textContent, /No llegó señal/);
+});
+
+test('grabar, mover la ganancia o tocar de nuevo cancela la medición', async (t) => {
+  for (const cancel of [
+    (h) => h.click('btn-auto'),
+    (h) => h.click('btn-gain-up'),
+    (h) => h.click('btn-record'),
+  ]) {
+    const h = await connectedApp(t);
+    await h.click('btn-auto');
+    sendBlock(h, 0.01, 0.01);
+    await cancel(h);
+    const gain = h.ui('gain-value').textContent;
+    for (let i = 0; i < MEASURE_BLOCKS; i++) sendBlock(h, 0.01, 0.01);
+    assert.equal(h.ui('gain-value').textContent, gain);
+    assert.equal(h.ui('btn-auto').textContent, 'Ajustar nivel');
+  }
+});
+
+test('Ajustar nivel solo está disponible conectado y sin grabar', async (t) => {
+  const h = await connectedApp(t);
+  assert.equal(h.ui('btn-auto').disabled, false);
+  await h.click('btn-record');
+  assert.equal(h.ui('btn-auto').disabled, true);
+  await h.click('btn-stop');
+  assert.equal(h.ui('btn-auto').disabled, false);
+  await h.click('btn-disconnect');
+  assert.equal(h.ui('btn-auto').disabled, true);
 });

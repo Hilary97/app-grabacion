@@ -25,7 +25,7 @@ Consola (USB-B)
   └─ USB-C ─▶ iPhone (audio USB, sin AGC de micrófono)
         └─ getUserMedia (echoCancellation/noiseSuppression/autoGainControl = false)
               └─ AudioWorklet `pcm-capture` (bloques PCM crudos, 4096 frames)
-                    └─ app.js: ganancia → limitador → medidor → WavWriter
+                    └─ app.js: medidor de consola → ganancia → limitador → medidor de grabación → WavWriter
                           └─ Blob WAV 16/24-bit → compartir/guardar
 ```
 
@@ -34,6 +34,7 @@ Módulos puros (sin DOM, testeados en Node):
 | Módulo | Responsabilidad |
 | --- | --- |
 | `src/meter.js` | dBFS: `dbToLinear`, `linearToDb`, `blockPeak`, `blockRms` |
+| `src/level.js` | Rango de ganancia, ajuste automático, escala del medidor y avisos de nivel |
 | `src/limiter.js` | Limitador peak estéreo‑linked con techo y clamp duro |
 | `src/wav.js` | `WavWriter` con buffer preasignado (16/24‑bit), sin copias extra |
 | `src/pcm-worklet.js` | AudioWorkletProcessor que junta frames y los envía al hilo principal |
@@ -50,7 +51,7 @@ requiriendo verificación manual en el iPhone es el ruteo real de iOS.
 
 ```bash
 npm run icons   # genera icons/icon-*.png (una vez)
-npm test        # 30 tests: módulos puros + cableado de app.js
+npm test        # 46 tests: módulos puros + cableado de app.js
 npm start       # servidor HTTPS local en :8443
 ```
 
@@ -62,9 +63,12 @@ Abrí esa URL en el iPhone, aceptá el aviso de certificado autofirmado
 
 1. Conectá el cable USB‑B de la consola al iPhone (USB‑C).
 2. Tocá **Conectar entrada** y aceptá el permiso.
-3. Ajustá el **gain del canal en la consola** hasta que los picos queden entre
-   −12 y −6 dBFS, sin que aparezca `CLIP`.
-4. **Grabar**. Máximo 4:00; el límite se corta solo.
+3. Subí el nivel **en la consola** sin que aparezca `Satura` en el medidor
+   Consola.
+4. Tocá **Ajustar nivel** mientras suena la parte más fuerte: mide 10 segundos y
+   pone la ganancia (−12 a +36 dB) para que los picos queden cerca de −9 dBFS.
+   También podés moverla a mano con − / + o el control deslizante.
+5. **Grabar**. Máximo 4:00; el límite se corta solo.
 
 ## Limitaciones conocidas (iOS)
 

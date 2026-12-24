@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0b0f14" />
+    <meta name="theme-color" content="#23282a" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Grabación" />
@@ -14,19 +14,140 @@
   </head>
   <body>
     <header class="topbar">
-      <div class="topbar-titles">
-        <h1>Grabación USB</h1>
-        <p class="subtitle">Consola digital → iPhone · WAV hasta 4:00</p>
-      </div>
+      <h1>Grabación USB</h1>
       <span id="status-pill" class="pill pill-idle">Sin entrada</span>
+      <button id="btn-settings" class="btn btn-quiet">Ajustes</button>
     </header>
 
     <main>
-      <section class="card" id="connect-card">
-        <h2>1 · Entrada</h2>
+      <section class="source" aria-label="Entrada">
+        <p id="device-line" class="source-name">Conectá la consola al iPhone con el cable USB.</p>
+        <button id="btn-connect" class="btn btn-primary">Conectar entrada</button>
+        <button id="btn-disconnect" class="btn btn-source" hidden>Desconectar</button>
+      </section>
+      <p id="device-warning" class="warning" hidden></p>
+
+      <section class="bridge" aria-label="Nivel">
+        <div class="meters">
+          <div class="meter" role="group" aria-label="Consola">
+            <div class="meter-head">
+              <span>Consola</span>
+              <span id="led-clip" class="clip" hidden>Satura</span>
+            </div>
+            <div class="channels">
+            <div class="channel">
+              <div class="well">
+                <div class="fill" id="input-bar-l"></div>
+                <div class="hold" id="input-peak-l"></div>
+              </div>
+              <span class="channel-name">L</span>
+              <span class="channel-value" id="input-value-l">−∞</span>
+            </div>
+            <div class="channel">
+              <div class="well">
+                <div class="fill" id="input-bar-r"></div>
+                <div class="hold" id="input-peak-r"></div>
+              </div>
+              <span class="channel-name">R</span>
+              <span class="channel-value" id="input-value-r">−∞</span>
+            </div>
+            </div>
+          </div>
+          <div class="scale" aria-hidden="true">
+            <span style="bottom: 100%">0</span>
+            <span style="bottom: 85%">−6</span>
+            <span style="bottom: 70%">−12</span>
+            <span style="bottom: 40%">−24</span>
+            <span style="bottom: 22.2%">−40</span>
+            <span style="bottom: 0%">−60</span>
+          </div>
+          <div class="meter" role="group" aria-label="Grabación">
+            <div class="meter-head">
+              <span>Grabación</span>
+              <span id="led-clip-out" class="clip" hidden>Satura</span>
+            </div>
+            <div class="channels">
+            <div class="channel">
+              <div class="well">
+                <div class="fill" id="meter-bar-l"></div>
+                <div class="hold" id="meter-peak-l"></div>
+              </div>
+              <span class="channel-name">L</span>
+              <span class="channel-value" id="meter-value-l">−∞</span>
+            </div>
+            <div class="channel">
+              <div class="well">
+                <div class="fill" id="meter-bar-r"></div>
+                <div class="hold" id="meter-peak-r"></div>
+              </div>
+              <span class="channel-name">R</span>
+              <span class="channel-value" id="meter-value-r">−∞</span>
+            </div>
+            </div>
+          </div>
+        </div>
+        <div class="verdict" role="status">
+          <strong id="level-status" class="level-status is-silent">Sin entrada</strong>
+          <span id="level-advice">Conectá la consola para ver el nivel.</span>
+        </div>
+      </section>
+
+      <section class="gain" aria-label="Ganancia">
+        <div class="gain-step">
+          <button id="btn-gain-down" class="btn btn-step" aria-label="Bajar 1 dB">−</button>
+          <div>
+            <label for="gain-slider">Ganancia</label>
+            <output id="gain-value" for="gain-slider">+0.0 dB</output>
+          </div>
+          <button id="btn-gain-up" class="btn btn-step" aria-label="Subir 1 dB">+</button>
+        </div>
+        <input type="range" id="gain-slider" min="-12" max="36" step="0.5" value="0" />
+        <p id="gain-warning" class="warning" hidden>
+          Con tanta ganancia también sube el ruido. Si podés, subí el nivel en la consola.
+        </p>
         <div class="row">
-          <button id="btn-connect" class="btn btn-primary">Conectar entrada</button>
-          <button id="btn-disconnect" class="btn btn-ghost" hidden>Desconectar</button>
+          <button id="btn-gain-reset" class="btn">Volver a 0</button>
+          <button id="btn-auto" class="btn btn-primary" disabled>Ajustar nivel</button>
+        </div>
+        <p id="auto-status" class="hint" role="status">
+          Escucha 10 segundos y elige la ganancia por vos.
+        </p>
+        <dl class="readouts">
+          <div><dt>Pico</dt><dd><span id="peak-readout">−∞</span> dB</dd></div>
+          <div><dt>Promedio</dt><dd><span id="rms-readout">−∞</span> dB</dd></div>
+          <div><dt>Limitador</dt><dd id="limit-value">0.0 dB</dd></div>
+        </dl>
+      </section>
+
+      <section class="result" id="result-card" hidden>
+        <h2>Última toma</h2>
+        <audio id="preview" controls preload="metadata"></audio>
+        <p id="result-info" class="hint"></p>
+        <div class="row">
+          <button id="btn-share" class="btn btn-primary">Compartir</button>
+          <a id="link-download" class="btn" download>Descargar WAV</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="transport">
+      <div class="rec-track"><div class="rec-fill" id="rec-fill"></div></div>
+      <div class="transport-row">
+        <div class="rec-times">
+          <span id="rec-time">00:00</span>
+          <span class="rec-max">de 04:00</span>
+        </div>
+        <button id="btn-record" class="btn btn-record" disabled>Grabar</button>
+        <button id="btn-stop" class="btn btn-stop" hidden>Detener</button>
+      </div>
+      <p id="rec-status" class="hint" role="status">Conectá la entrada para habilitar la grabación.</p>
+    </footer>
+
+    <dialog id="settings" aria-labelledby="settings-title">
+      <div class="settings-body">
+        <div class="settings-head">
+          <h2 id="settings-title">Ajustes</h2>
+          <button id="btn-settings-close" class="btn btn-quiet">Cerrar</button>
         </div>
         <label class="field">
           <span>Dispositivo de entrada</span>
@@ -34,115 +155,31 @@
             <option value="">— conectá primero —</option>
           </select>
         </label>
-        <button id="btn-refresh-devices" class="btn btn-small">Actualizar dispositivos</button>
-        <p id="device-line" class="hint">Sin entrada activa.</p>
-        <p id="device-warning" class="warning" hidden></p>
-      </section>
-
-      <section class="card" id="meter-card">
-        <h2>2 · Nivel</h2>
-        <div class="meters">
-          <div class="meter-row">
-            <span class="meter-label">L</span>
-            <div class="meter-track">
-              <div class="meter-bar" id="meter-bar-l"></div>
-              <div class="meter-peak-marker" id="meter-peak-l"></div>
-            </div>
-            <span class="meter-value" id="meter-value-l">−∞</span>
-          </div>
-          <div class="meter-row">
-            <span class="meter-label">R</span>
-            <div class="meter-track">
-              <div class="meter-bar" id="meter-bar-r"></div>
-              <div class="meter-peak-marker" id="meter-peak-r"></div>
-            </div>
-            <span class="meter-value" id="meter-value-r">−∞</span>
-          </div>
-        </div>
-        <div class="readout-row">
-          <span>Pico: <strong id="peak-readout">−∞</strong> dBFS</span>
-          <span>RMS: <strong id="rms-readout">−∞</strong> dBFS</span>
-          <span id="led-clip" class="led led-clip" hidden>CLIP</span>
-          <span id="led-limit" class="led led-limit" hidden>LIMIT</span>
-        </div>
-        <p class="hint">
-          Objetivo: picos entre <strong>−12 y −6 dBFS</strong>. Si el LED CLIP aparece,
-          bajá el gain en la consola, no en la app.
-        </p>
-      </section>
-
-      <section class="card" id="gain-card">
-        <h2>3 · Ganancia y formato</h2>
+        <button id="btn-refresh-devices" class="btn">Actualizar dispositivos</button>
         <label class="field">
-          <span class="field-label-row">
-            <span>Ganancia digital</span>
-            <output id="gain-value">+0.0 dB</output>
-          </span>
-          <input type="range" id="gain-slider" min="-12" max="24" step="0.5" value="0" />
+          <span>Formato</span>
+          <select id="bit-depth-select">
+            <option value="16" selected>WAV 16-bit</option>
+            <option value="24">WAV 24-bit</option>
+          </select>
         </label>
-        <div class="row row-wrap">
-          <label class="checkbox">
-            <input type="checkbox" id="limiter-toggle" checked />
-            <span>Limitador techo (−1 dBFS)</span>
-          </label>
-          <label class="field field-inline">
-            <span>Formato</span>
-            <select id="bit-depth-select">
-              <option value="16" selected>WAV 16-bit</option>
-              <option value="24">WAV 24-bit</option>
-            </select>
-          </label>
-        </div>
-        <p class="hint">
-          La ganancia digital no mejora la relación señal/ruido: solo normaliza. El
-          limitador protege el techo para que nada recorte.
-        </p>
-      </section>
-
-      <section class="card" id="record-card">
-        <h2>4 · Grabación</h2>
-        <div class="row">
-          <button id="btn-record" class="btn btn-record" disabled>● Grabar</button>
-          <button id="btn-stop" class="btn btn-stop" hidden>■ Detener</button>
-        </div>
-        <div class="rec-progress">
-          <div class="rec-track"><div class="rec-fill" id="rec-fill"></div></div>
-          <div class="rec-times">
-            <span id="rec-time">00:00</span>
-            <span class="rec-max">/ 04:00</span>
-          </div>
-        </div>
-        <p id="rec-status" class="hint">Conectá la entrada para habilitar la grabación.</p>
-      </section>
-
-      <section class="card" id="result-card" hidden>
-        <h2>5 · Resultado</h2>
-        <audio id="preview" controls preload="metadata"></audio>
-        <p id="result-info" class="hint"></p>
-        <div class="row">
-          <button id="btn-share" class="btn btn-primary">Compartir / Guardar</button>
-          <a id="link-download" class="btn btn-ghost" download>Descargar WAV</a>
-        </div>
-      </section>
-
-      <section class="card card-help">
-        <h2>Cómo usarlo</h2>
+        <label class="checkbox">
+          <input type="checkbox" id="limiter-toggle" checked />
+          <span>Limitador: evita que la grabación pase de −1 dB</span>
+        </label>
+        <h2>Cómo usarla</h2>
         <ol class="steps">
           <li>Conectá el cable USB-B de la consola al iPhone (USB-C).</li>
           <li>Tocá <strong>Conectar entrada</strong> y aceptá el permiso.</li>
-          <li>
-            Ajustá el <strong>gain del canal en la consola</strong> hasta que los picos
-            queden entre −12 y −6 dBFS, sin que aparezca CLIP.
-          </li>
-          <li>Grabá. Máximo 4 minutos por toma; el límite se corta solo.</li>
+          <li>Subí el nivel en la consola sin que aparezca <strong>Satura</strong>.</li>
+          <li>Tocá <strong>Ajustar nivel</strong> mientras suena la parte más fuerte.</li>
+          <li>Grabá. Cada toma dura hasta 4 minutos.</li>
         </ol>
         <p class="hint">
-          Mantené esta pantalla encendida y en primer plano durante la grabación: iOS
-          suspende el audio de fondo. La pantalla se mantiene despierta sola mientras
-          grabás.
+          Dejá la app abierta en pantalla mientras grabás: iOS corta el audio en segundo plano.
         </p>
-      </section>
-    </main>
+      </div>
+    </dialog>
 
     <script type="module" src="./src/app.js"></script>
   </body>

@@ -1,10 +1,11 @@
-const CACHE = 'app-grabacion-v2';
+const CACHE = 'app-grabacion-v3';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './src/app.js',
   './src/meter.js',
+  './src/level.js',
   './src/limiter.js',
   './src/wav.js',
   './src/pcm-worklet.js',
